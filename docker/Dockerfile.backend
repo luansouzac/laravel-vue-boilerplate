@@ -1,0 +1,78 @@
+FROM php:8.3-fpm-alpine AS base
+
+LABEL maintainer="Vallore Gestões"
+
+RUN apk add --no-cache \
+    bash \
+    curl \
+    git \
+    unzip \
+    libpng-dev \
+    libjpeg-turbo-dev \
+    libwebp-dev \
+    freetype-dev \
+    oniguruma-dev \
+    libxml2-dev \
+    zip \
+    libzip-dev \
+    mysql-client \
+    && docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp \
+    && docker-php-ext-install \
+        pdo \
+        pdo_mysql \
+        mbstring \
+        exif \
+        pcntl \
+        bcmath \
+        gd \
+        zip \
+        opcache \
+    && rm -rf /var/cache/apk/*
+
+COPY --from=composer:2.7 /usr/bin/composer /usr/bin/composer
+
+WORKDIR /var/www/html
+
+FROM base AS development
+
+RUN apk add --no-cache $PHPIZE_DEPS linux-headers \
+    && pecl install xdebug \
+    && docker-php-ext-enable xdebug \
+    && rm -rf /var/cache/apk/*
+
+COPY docker/php/php-dev.ini /usr/local/etc/php/conf.d/app.ini
+COPY docker/php/xdebug.ini  /usr/local/etc/php/conf.d/xdebug.ini
+
+COPY backend/composer.json backend/composer.lock ./
+RUN composer install --no-scripts --no-autoloader
+
+COPY backend/ .
+RUN composer dump-autoload --optimize
+
+# Permissões
+RUN chown -R www-data:www-data /var/www/html/storage /var/www/html/bootstrap/cache
+
+EXPOSE 9000
+CMD ["php-fpm"]
+
+# -----------------------------------------------------------------------------
+# Stage production — otimizado, sem Xdebug, OPcache agressivo
+# -----------------------------------------------------------------------------
+FROM base AS production
+
+# Config PHP para produção
+COPY docker/php/php-prod.ini /usr/local/etc/php/conf.d/app.ini
+
+# Instala apenas dependências de produção
+COPY backend/composer.json backend/composer.lock ./
+RUN composer install --no-dev --no-scripts --no-autoloader --optimize-autoloader
+
+COPY backend/ .
+RUN composer dump-autoload --optimize --classmap-authoritative
+
+# Permissões
+RUN chown -R www-data:www-data /var/www/html/storage /var/www/html/bootstrap/cache \
+    && chmod -R 775 /var/www/html/storage /var/www/html/bootstrap/cache
+
+EXPOSE 9000
+CMD ["php-fpm"]
